@@ -34,6 +34,9 @@ const OPTIONS = [
 
 export default function LoginPage() {
   const [view, setView] = useState("choice");
+  // Email carried from Sign Up → Sign In so a student whose account already
+  // exists (or who just created one) does not retype it.
+  const [pendingEmail, setPendingEmail] = useState("");
   const { dark, toggleTheme } = useTheme();
 
   const cardClass = [
@@ -142,11 +145,19 @@ export default function LoginPage() {
             )}
 
             {view === "signin" && (
-              <SignInForm onSwitchToSignUp={() => setView("signup")} />
+              <SignInForm
+                initialEmail={pendingEmail}
+                onSwitchToSignUp={() => setView("signup")}
+              />
             )}
 
             {view === "signup" && (
-              <SignUpForm onSwitchToSignIn={() => setView("signin")} />
+              <SignUpForm
+                onSwitchToSignIn={(email) => {
+                  if (email) setPendingEmail(email);
+                  setView("signin");
+                }}
+              />
             )}
           </div>
         </div>

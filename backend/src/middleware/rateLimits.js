@@ -57,13 +57,37 @@ const writeLimiter = limiter({
   logLabel: "Write",
 });
 
-const authLimiter = limiter({
+// Registration and password changes deliberately do NOT share a bucket.
+//
+// They used to: one authLimiter (20/15min per IP) covered both routes. On a
+// shared-NAT lab — one public IP for a whole room — a class registering
+// together burned the budget, and password resets from the same room competed
+// for the same 20 slots. Students past the ceiling saw a generic failure with
+// no account created.
+//
+// Register gets the larger ceiling because it is the multi-user-per-IP
+// endpoint by design (every student in the room hits it once). Password
+// changes are rare and abuse-prone, so they keep the tighter limit. Login is
+// not limited here at all — Firebase Auth handles it client-side.
+const registerLimiter = limiter({
+  windowMs: 15 * 60 * 1000,
+  max: 50,
+  message: "Too many registration attempts, please try again later",
+  logLabel: "Register",
+  key: null,
+});
+
+const passwordLimiter = limiter({
   windowMs: 15 * 60 * 1000,
   max: 20,
   message: "Too many authentication attempts, please try again later",
   logLabel: "Auth",
   key: null,
 });
+
+/** @deprecated Kept as an alias so older imports/tests keep resolving; new code
+ * should use registerLimiter or passwordLimiter explicitly. */
+const authLimiter = passwordLimiter;
 
 const attendanceLimiter = limiter({
   windowMs: 1 * 60 * 1000,
@@ -130,6 +154,8 @@ module.exports = {
   generalLimiter,
   writeLimiter,
   authLimiter,
+  registerLimiter,
+  passwordLimiter,
   attendanceLimiter,
   uploadLimiter,
   qrLimiter,

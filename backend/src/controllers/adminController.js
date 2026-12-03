@@ -233,7 +233,9 @@ const create = async (req, res) => {
 
     res.status(201).json({ id: userRecord.uid, message: "Course Admin created", courseId, adminLevel: "course" });
   } catch (err) {
-    if (err.code === "auth/email-already-in-use") {
+    // Admin SDK throws auth/email-already-exists; accept the client-SDK
+    // spelling too so a duplicate email is a 409, not a 500.
+    if (err.code === "auth/email-already-exists" || err.code === "auth/email-already-in-use") {
       return res.status(409).json({ error: "Email already registered" });
     }
     res.status(500).json({ error: process.env.NODE_ENV === "production" ? "Internal server error" : err.message });

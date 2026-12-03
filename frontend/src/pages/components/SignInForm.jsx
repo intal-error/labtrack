@@ -30,8 +30,11 @@ import toast from "react-hot-toast";
  * resolves, which is why this component does not navigate at all -- two navigators
  * racing is how a user ends up bounced back to /login.
  */
-export default function SignInForm({ onSwitchToSignUp }) {
-  const [email, setEmail] = useState(() => localStorage.getItem("slsu_remembered_email") || "");
+export default function SignInForm({ onSwitchToSignUp, initialEmail }) {
+  // initialEmail wins over the remembered address so a student who just
+  // registered (or hit "already registered") lands on Sign In with the
+  // address they already typed still in the field.
+  const [email, setEmail] = useState(() => initialEmail || localStorage.getItem("slsu_remembered_email") || "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);

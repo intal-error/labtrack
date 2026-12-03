@@ -5,7 +5,7 @@ import { auth } from "../../services/firebase";
 import { api } from "../../services/api";
 import { useAuth } from "../../context/AuthContext";
 import { COURSES, YEARS } from "../../constants/courses";
-import { MdSchool, MdPerson, MdVisibility, MdVisibilityOff, MdEmail, MdLock, MdBadge, MdBook, MdCalendarToday, MdAssignment, MdArrowForward, MdClose, MdCheckCircle } from "react-icons/md";
+import { MdSchool, MdPerson, MdVisibility, MdVisibilityOff, MdEmail, MdLock, MdBadge, MdBook, MdCalendarToday, MdAssignment, MdArrowForward, MdClose, MdCheckCircle, MdErrorOutline } from "react-icons/md";
 import toast from "react-hot-toast";
 
 export default function SignUpForm({ onSwitchToSignIn }) {
@@ -15,6 +15,10 @@ export default function SignUpForm({ onSwitchToSignIn }) {
   const navigate = useNavigate();
   const { role, loading: authLoading } = useAuth();
   const [registered, setRegistered] = useState(false);
+  // Shown only for the "email already exists" case, because that one needs a
+  // button ("Sign in instead") — a toast cannot carry an action the student
+  // can reliably tap on a phone.
+  const [existingEmailError, setExistingEmailError] = useState("");
 
   useEffect(() => {
     if (!registered || authLoading || !role) return;
@@ -42,6 +46,51 @@ export default function SignUpForm({ onSwitchToSignIn }) {
     hasNumber: /[0-9]/.test(form.password),
   };
 
+  /** Maps any register-phase failure to the message the student should see. */
+  const registrationErrorMessage = (err) => {
+    const msg = err?.message || "";
+    const code = err?.code || "";
+    const status = err?.status;
+
+    if (status === 429 || msg.includes("Too many authentication") || msg.includes("Too many registration")) {
+      return "Too many attempts from this network. Please wait a few minutes and try again.";
+    }
+    if (status === 409 || msg.includes("already registered") || msg.includes("email-already-in-use") || code === "auth/email-already-in-use") {
+      return "This email is already registered";
+    }
+    if (status === 400 && msg.includes("Validation failed")) {
+      // "Validation failed: course: Course is required; …" → show the field list.
+      return msg.replace(/^Validation failed:?\s*/, "");
+    }
+    if (msg.includes("Required fields")) {
+      return "Please fill in all required fields";
+    }
+    if (code === "auth/invalid-email" || msg.includes("Invalid email")) {
+      return "Invalid email address";
+    }
+    if (code === "auth/weak-password" || msg.includes("Password")) {
+      return msg.replace(/^Firebase: Error \([^)]*\)\.?\s*/, "");
+    }
+    if (msg.includes("Request timed out")) {
+      return msg;
+    }
+    if (msg.includes("Server is offline") || msg.includes("Network error")) {
+      return msg;
+    }
+    if (status >= 500 || msg.includes("Registration failed")) {
+      return "The server had a problem. Please try again in a moment.";
+    }
+    return "Registration failed. Please try again.";
+  };
+
+  const isAlreadyRegistered = (err) => {
+    const msg = err?.message || "";
+    return err?.status === 409
+      || msg.includes("already registered")
+      || msg.includes("email-already-in-use")
+      || err?.code === "auth/email-already-in-use";
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -57,8 +106,25 @@ export default function SignUpForm({ onSwitchToSignIn }) {
     if (!form.schoolId) {
       return toast.error("School ID is required");
     }
+    // Matches registerSchema (min(1) on course/year/section) so an incomplete
+    // form never reaches the API and never burns a rate-limit slot.
+    if (!form.course) {
+      return toast.error("Please select a course");
+    }
+    if (!form.year) {
+      return toast.error("Please select a year level");
+    }
+    if (!form.section.trim()) {
+      return toast.error("Section is required");
+    }
 
+    setExistingEmailError("");
     setLoading(true);
+
+    // Phase 1 — create the account on the backend. Once this resolves the
+    // account exists; a later failure must never be reported as registration
+    // failing (that is exactly how the "Registration failed" false alarm
+    // happened for students whose accounts had already been created).
     try {
       await api.register({
         role: "student",
@@ -71,25 +137,27 @@ export default function SignUpForm({ onSwitchToSignIn }) {
         year: form.year,
         section: form.section.trim(),
       });
+    } catch (err) {
+      if (isAlreadyRegistered(err)) {
+        setExistingEmailError("This email is already registered");
+        setLoading(false);
+        return;
+      }
+      toast.error(registrationErrorMessage(err));
+      setLoading(false);
+      return;
+    }
 
+    // Phase 2 — automatic sign-in. The account is already created at this
+    // point; if sign-in fails the student still has a working account and
+    // only needs to be pointed at Sign In with their email ready.
+    try {
       await signInWithEmailAndPassword(auth, form.email.trim(), form.password);
-
       toast.success("Registration successful! Welcome to LabTrack!");
       setRegistered(true);
-    } catch (err) {
-      let msg = "Registration failed. Please try again.";
-      if (err.message?.includes("already registered") || err.message?.includes("email-already-in-use")) {
-        msg = "This email is already registered";
-      } else if (err.message?.includes("This email is already registered")) {
-        msg = "This email is already registered";
-      } else if (err.message?.includes("Invalid email")) {
-        msg = "Invalid email address";
-      } else if (err.message?.includes("Password")) {
-        msg = err.message;
-      } else if (err.message?.includes("Required fields")) {
-        msg = "Please fill in all required fields";
-      }
-      toast.error(msg);
+    } catch {
+      toast.success("Account created! Please sign in.");
+      onSwitchToSignIn?.(form.email.trim());
     } finally {
       setLoading(false);
     }
@@ -104,6 +172,28 @@ export default function SignUpForm({ onSwitchToSignIn }) {
         </div>
         <h2 className="auth-card-title">Create your account</h2>
       </div>
+
+      {existingEmailError && (
+        <div className="auth-error" role="alert" aria-live="assertive">
+          <MdErrorOutline size={18} />
+          <span>{existingEmailError}</span>
+          <button
+            type="button"
+            className="auth-link auth-error-action"
+            onClick={() => onSwitchToSignIn?.(form.email.trim())}
+          >
+            Sign in instead
+          </button>
+          <button
+            type="button"
+            className="auth-error-close"
+            onClick={() => setExistingEmailError("")}
+            aria-label="Dismiss error"
+          >
+            &times;
+          </button>
+        </div>
+      )}
 
       <form className="auth-form" onSubmit={handleSubmit}>
         <div className="auth-section">
@@ -162,9 +252,14 @@ export default function SignUpForm({ onSwitchToSignIn }) {
           </div>
           <div className="auth-row auth-row-3">
             <div className="auth-field">
-              <label className="auth-label">Course</label>
+              <label className="auth-label">Course <span className="auth-required" /></label>
               <div className="auth-input-wrap has-left">
-                <select className="auth-input" value={form.course} onChange={(e) => update("course", e.target.value)}>
+                <select
+                  className="auth-input"
+                  value={form.course}
+                  onChange={(e) => update("course", e.target.value)}
+                  required
+                >
                   <option value="">Course</option>
                   {COURSES.map((c) => <option key={c}>{c}</option>)}
                 </select>
@@ -172,9 +267,14 @@ export default function SignUpForm({ onSwitchToSignIn }) {
               </div>
             </div>
             <div className="auth-field">
-              <label className="auth-label">Year</label>
+              <label className="auth-label">Year Level <span className="auth-required" /></label>
               <div className="auth-input-wrap has-left">
-                <select className="auth-input" value={form.year} onChange={(e) => update("year", e.target.value)}>
+                <select
+                  className="auth-input"
+                  value={form.year}
+                  onChange={(e) => update("year", e.target.value)}
+                  required
+                >
                   <option value="">Year</option>
                   {YEARS.map((y) => <option key={y}>{y}</option>)}
                 </select>
@@ -182,7 +282,7 @@ export default function SignUpForm({ onSwitchToSignIn }) {
               </div>
             </div>
             <div className="auth-field">
-              <label className="auth-label">Section</label>
+              <label className="auth-label">Section <span className="auth-required" /></label>
               <div className="auth-input-wrap has-left">
                 <input
                   className="auth-input"
@@ -190,6 +290,7 @@ export default function SignUpForm({ onSwitchToSignIn }) {
                   placeholder="e.g. A, 3B"
                   value={form.section}
                   onChange={(e) => update("section", e.target.value)}
+                  required
                 />
                 <span className="auth-input-icon"><MdAssignment size={17} /></span>
               </div>

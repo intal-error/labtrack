@@ -709,6 +709,16 @@ body.dark .auth-error > svg {
 .auth-error-close:hover {
   opacity: 1;
 }
+/* Inline action inside the error banner ("Sign in instead"). Shares the
+   .auth-link look but must not wrap under the dismiss button. */
+.auth-error-action {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0 4px;
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
 
 /* ---------- Form ---------- */
 .auth-form {

@@ -1,6 +1,6 @@
 // Pins the rate-limit wiring, which was silently inert.
 //
-// WHY THIS FILE EXISTS: `authLimiter` was mounted in server.js as
+// WHY THIS FILE EXISTS: the credential limiters were once mounted in server.js as
 //
 //     app.use("/api/auth", authRoutes);
 //     app.use("/api/auth/register", authLimiter);
@@ -8,11 +8,13 @@
 // Express dispatches in registration order, so the router answered POST /register
 // and finished the response before the limiter was reached. Both credential routes
 // were unlimited in production while the comment above the mount asserted they were
-// limited. A grep for "authLimiter" finds it, a unit test of the limiter function
+// limited. A grep for the limiter name finds it, a unit test of the limiter function
 // passes, and nothing notices -- the bug is in the ORDERING, which only an actual
 // HTTP request through the assembled router can observe.
 //
-// So this test builds a real Express app around the real router and counts requests.
+// The limiters now live on the routes themselves (registerLimiter 50/15min,
+// passwordLimiter 20/15min, separate per-IP buckets) and this test asserts both
+// the ordering and the separation.
 //
 // Run: node tests/authRateLimit.verify.js   (or: npm run verify -w backend)
 
@@ -49,24 +51,24 @@ function check(name, condition, detail = "") {
 
 /** Minimal express-rate-limit-compatible stub, so the test does not spend 15 minutes
  *  waiting for a real window to expire. */
-function stubLimiter({ max }) {
+function stubLimiter({ max, message }) {
   const hits = new Map();
   const fn = (req, res, next) => {
     const key = req.ip || "unknown";
     const n = (hits.get(key) || 0) + 1;
     hits.set(key, n);
     if (n > max) {
-      res.status(429).json({ error: "Too many authentication attempts, please try again later" });
+      res.status(429).json({ error: message || "Too many authentication attempts, please try again later" });
       return;
     }
     next();
   };
   fn.hits = hits;
   fn.max = max;
-  // Both credential routes share ONE per-IP bucket, which is deliberate (it mirrors
-  // the real authLimiter, key: null = IP). Tests below reset between phases so each
-  // route's enforcement can be judged on its own; the shared behaviour is then
-  // asserted explicitly at the end.
+  // Each credential route has its OWN per-IP bucket (register 50, password 20 in
+  // production; both shrunk here so the test trips quickly). Tests reset between
+  // phases so each route's enforcement can be judged on its own; the independence
+  // of the two buckets is then asserted explicitly.
   fn.reset = () => hits.clear();
   return fn;
 }
@@ -78,25 +80,29 @@ const realRateLimits = require(rateLimitsPath);
 const AUTH_LIMIT = 3; // small enough to trip in a test
 const limiterCalls = [];
 
+function instrument(stub) {
+  return function observableLimiter(req, res, next) {
+    limiterCalls.push(`${req.method} ${req.originalUrl}`);
+    return stub(req, res, next);
+  };
+}
+
+const stubbedRegisterLimiter = Object.assign(
+  stubLimiter({ max: AUTH_LIMIT, message: "Too many registration attempts, please try again later" }),
+  { __calls: limiterCalls },
+);
+const stubbedPasswordLimiter = Object.assign(
+  stubLimiter({ max: AUTH_LIMIT }),
+  { __calls: limiterCalls },
+);
+
 require.cache[rateLimitsPath].exports = {
   ...realRateLimits,
-  authLimiter: Object.assign(
-    stubLimiter({ max: AUTH_LIMIT }),
-    {
-      // Record that the middleware actually RAN, which is the whole point: the old
-      // wiring never invoked it, so the mount existing proved nothing.
-      __calls: limiterCalls,
-    },
-  ),
-};
-
-// Wrap it so invocations are observable. Without this the "did the limiter run"
-// assertion was vacuous -- the old bug made that check fail by accident, and the
-// fixed code passed it for the wrong reason (the array was simply never written to).
-const stubbedLimiter = require.cache[rateLimitsPath].exports.authLimiter;
-require.cache[rateLimitsPath].exports.authLimiter = function observableAuthLimiter(req, res, next) {
-  limiterCalls.push(`${req.method} ${req.originalUrl}`);
-  return stubbedLimiter(req, res, next);
+  registerLimiter: instrument(stubbedRegisterLimiter),
+  passwordLimiter: instrument(stubbedPasswordLimiter),
+  // Older name still exported by the real module; keep it pointing at the
+  // password stub so any leftover import cannot silently unlimited itself.
+  authLimiter: instrument(stubbedPasswordLimiter),
 };
 
 // A body that satisfies registerSchema, so the assertions below measure the rate
@@ -195,11 +201,14 @@ function request(server, method, path, body) {
 
 (async () => {
   const server = await makeServer();
-  const resetBucket = () => stubbedLimiter.reset();
+  const resetBuckets = () => {
+    stubbedRegisterLimiter.reset();
+    stubbedPasswordLimiter.reset();
+  };
 
   // ── 1. POST /register is actually limited ───────────────────────────────────
   console.log("--- POST /api/auth/register is rate limited ---");
-  resetBucket();
+  resetBuckets();
   const statuses = [];
   for (let i = 0; i < AUTH_LIMIT + 2; i++) {
     statuses.push((await request(server, "POST", "/api/auth/register", VALID_REGISTRATION)).status);
@@ -227,7 +236,7 @@ function request(server, method, path, body) {
 
   // ── 2. PUT /password is actually limited ────────────────────────────────────
   console.log("--- PUT /api/auth/password is rate limited ---");
-  resetBucket();
+  resetBuckets();
   const pw = [];
   for (let i = 0; i < AUTH_LIMIT + 2; i++) {
     pw.push((await request(server, "PUT", "/api/auth/password", { newPassword: "another-secret" })).status);
@@ -248,35 +257,50 @@ function request(server, method, path, body) {
     `recorded ${JSON.stringify(limiterCalls)}`,
   );
 
-  // ── 3. Both credential routes share one per-IP budget ───────────────────────
-  // Intended: the real authLimiter keys on IP only (key: null), so registration
-  // attempts and password attempts draw down the same pool. That is what makes the
-  // limiter useful against credential stuffing across both endpoints.
-  console.log("--- register and password share one per-IP budget ---");
-  resetBucket();
-  const shared = [];
+  // ── 3. Register and password have SEPARATE per-IP budgets ──────────────────
+  // The old design shared one 20/15min bucket across both routes: a lab burning
+  // the register budget locked out password changes from the same IP (and a
+  // password-reset storm could starve registration). Each route now has its own
+  // bucket, so exhausting one must not throttle the other.
+  console.log("--- register and password use separate per-IP budgets ---");
+  resetBuckets();
+  const separate = [];
   for (let i = 0; i < AUTH_LIMIT; i++) {
-    shared.push((await request(server, "POST", "/api/auth/register", VALID_REGISTRATION)).status);
+    separate.push((await request(server, "POST", "/api/auth/register", VALID_REGISTRATION)).status);
   }
-  // Budget now exhausted by register alone.
-  shared.push((await request(server, "PUT", "/api/auth/password", { newPassword: "another-secret" })).status);
+  // Register budget now exhausted by register alone.
+  separate.push((await request(server, "PUT", "/api/auth/password", { newPassword: "another-secret" })).status);
   check(
-    "password is already throttled after register used the budget",
-    shared[shared.length - 1] === 429,
-    `got ${JSON.stringify(shared)}`,
+    "password still succeeds after register exhausted its own budget",
+    separate[separate.length - 1] === 200,
+    `got ${JSON.stringify(separate)}`,
   );
   check(
-    "and it is not a separate bucket per route",
-    stubbedLimiter.hits.size === 1,
-    `buckets: ${JSON.stringify([...stubbedLimiter.hits.entries()])}`,
+    "register and password track hits in different buckets",
+    stubbedRegisterLimiter.hits.size >= 1 && stubbedPasswordLimiter.hits.size >= 1
+      && stubbedRegisterLimiter !== stubbedPasswordLimiter,
+    `register buckets: ${JSON.stringify([...stubbedRegisterLimiter.hits.entries()])}, `
+      + `password buckets: ${JSON.stringify([...stubbedPasswordLimiter.hits.entries()])}`,
+  );
+  // And the reverse: password exhaustion must not block registration either.
+  resetBuckets();
+  const reverse = [];
+  for (let i = 0; i < AUTH_LIMIT; i++) {
+    reverse.push((await request(server, "PUT", "/api/auth/password", { newPassword: "another-secret" })).status);
+  }
+  reverse.push((await request(server, "POST", "/api/auth/register", VALID_REGISTRATION)).status);
+  check(
+    "register still succeeds after password exhausted its own budget",
+    reverse[reverse.length - 1] === 201,
+    `got ${JSON.stringify(reverse)}`,
   );
 
   // ── 4. GET /profile stays unlimited ─────────────────────────────────────────
-  // The regression to avoid while fixing #1: putting authLimiter on the whole
+  // The regression to avoid while fixing #1: putting a limiter on the whole
   // /api/auth mount would throttle profile reads, and on shared-NAT labs that
   // spends the entire login budget on one page load per user.
   console.log("--- GET /api/auth/profile is NOT rate limited ---");
-  resetBucket();
+  resetBuckets();
   const profileStatuses = [];
   for (let i = 0; i < AUTH_LIMIT + 5; i++) {
     profileStatuses.push((await request(server, "GET", "/api/auth/profile")).status);
@@ -318,11 +342,35 @@ function request(server, method, path, body) {
     routerIdx !== -1,
     "",
   );
+  const routesSrc = fs.readFileSync(path.join(__dirname, "..", "src", "routes", "auth.js"), "utf8");
   check(
-    "authLimiter is applied inside routes/auth.js",
-    /router\.post\("\/register",\s*authLimiter/.test(
-      fs.readFileSync(path.join(__dirname, "..", "src", "routes", "auth.js"), "utf8"),
-    ),
+    "registerLimiter is applied to POST /register",
+    /router\.post\("\/register",\s*registerLimiter/.test(routesSrc),
+    "",
+  );
+  check(
+    "passwordLimiter is applied to PUT /password",
+    /router\.put\("\/password",\s*passwordLimiter/.test(routesSrc),
+    "",
+  );
+  check(
+    "register and password no longer share the authLimiter import",
+    !/\{[^}]*\bauthLimiter\b[^}]*\}\s*=\s*require\(["'].*rateLimits["']/.test(routesSrc)
+      && !/router\.(post|put)\([^)]*\bauthLimiter\b/.test(routesSrc),
+    "",
+  );
+
+  // ── 7. Production config values ─────────────────────────────────────────────
+  console.log("--- production limiter config ---");
+  const rateLimitsSrc = fs.readFileSync(path.join(__dirname, "..", "src", "middleware", "rateLimits.js"), "utf8");
+  check(
+    "registerLimiter max is 50 per 15 minutes",
+    /registerLimiter\s*=\s*limiter\(\{[^}]*max:\s*50/m.test(rateLimitsSrc),
+    "",
+  );
+  check(
+    "passwordLimiter max is 20 per 15 minutes",
+    /passwordLimiter\s*=\s*limiter\(\{[^}]*max:\s*20/m.test(rateLimitsSrc),
     "",
   );
 

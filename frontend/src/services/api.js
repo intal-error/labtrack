@@ -31,7 +31,11 @@ function toQuery(params) {
 function toError(body, status) {
   const message = body?.error || `HTTP ${status}`;
   const details = Array.isArray(body?.details) ? body.details.filter(Boolean) : [];
-  return new Error(details.length ? `${message}: ${details.join("; ")}` : message);
+  const error = new Error(details.length ? `${message}: ${details.join("; ")}` : message);
+  // Status rides along so callers can branch on 409/429/400 without sniffing
+  // message text (which drifts when the backend copy changes).
+  error.status = status;
+  return error;
 }
 
 /**

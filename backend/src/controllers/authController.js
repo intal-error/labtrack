@@ -117,7 +117,11 @@ const register = async (req, res) => {
         displayName: `${firstName} ${lastName}`,
       });
     } catch (err) {
-      if (err.code === "auth/email-already-in-use") {
+      // Admin SDK createUser throws auth/email-already-exists; the client SDK
+      // uses auth/email-already-in-use. Check both so a duplicate email is a
+      // 409 (frontend shows "Sign in instead") instead of falling through to
+      // the outer catch's 500.
+      if (err.code === "auth/email-already-exists" || err.code === "auth/email-already-in-use") {
         return res.status(409).json({ error: "This email is already registered" });
       }
       if (err.code === "auth/invalid-email") {
