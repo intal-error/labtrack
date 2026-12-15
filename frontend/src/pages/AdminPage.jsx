@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { api } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useCourseOptions } from "../hooks/useQueries";
-import { MdAdd, MdList, MdPerson, MdLock, MdPhone, MdWork, MdEmail, MdArrowBack, MdShield, MdEdit, MdDelete, MdSchool, MdMoreVert, MdClose } from "react-icons/md";
+import { MdAdd, MdList, MdPerson, MdLock, MdPhone, MdWork, MdEmail, MdArrowBack, MdShield, MdEdit, MdDelete, MdSchool, MdMoreVert, MdClose, MdVisibility, MdVisibilityOff } from "react-icons/md";
 import ViewToggle from "../components/ui/ViewToggle";
 
 import EmptyState from "../components/ui/EmptyState";
@@ -36,6 +36,9 @@ export default function AdminPage() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [openKebab, setOpenKebab] = useState(null);
+  // Show/hide for the Password field. Reset on every open so a panel reopened
+  // after a previous create/edit never starts with the password visible.
+  const [showPassword, setShowPassword] = useState(false);
 
   const loadAdmins = async () => {
     setError("");
@@ -67,11 +70,13 @@ export default function AdminPage() {
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY_FORM);
+    setShowPassword(false);
     setShowForm(true);
   };
 
   const openEdit = (admin) => {
     setEditing(admin);
+    setShowPassword(false);
     setForm({
       firstName: admin.firstName || admin.firstname || "",
       lastName: admin.lastName || admin.lastname || "",
@@ -128,6 +133,7 @@ export default function AdminPage() {
       setShowForm(false);
       setEditing(null);
       setForm(EMPTY_FORM);
+      setShowPassword(false);
       loadAdmins();
     } catch (err) { toast.error(err.message); }
     finally { setLoading(false); }
@@ -390,9 +396,18 @@ export default function AdminPage() {
               </div>
               <div className="lab-form-field">
                 <label>{editing ? "New Password (blank to keep)" : "Password"}{!editing && <span className="lab-required" />}</label>
-                <div className="lab-input-wrap">
-                  <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required={!editing} placeholder={editing ? "Leave blank to keep current" : "Password"} />
+                <div className="lab-input-wrap lab-input-wrap--pw">
+                  <input type={showPassword ? "text" : "password"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required={!editing} placeholder={editing ? "Leave blank to keep current" : "Password"} />
                   <MdLock size={16} />
+                  <button
+                    type="button"
+                    className="lab-pw-toggle"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    title={showPassword ? "Hide password" : "Show password"}
+                  >
+                    {showPassword ? <MdVisibilityOff size={18} /> : <MdVisibility size={18} />}
+                  </button>
                 </div>
                 {!editing && (
                   <div className="lab-password-hints">

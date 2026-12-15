@@ -290,6 +290,46 @@
   font-size: 13px;
 }
 
+/* Password show/hide toggle (AdminPage create/edit panel) */
+.lab-input-wrap--pw input {
+  padding-right: 38px;
+}
+
+.lab-input-wrap .lab-pw-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 5px;
+  border: none;
+  background: none;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color .18s, background .18s;
+}
+
+.lab-input-wrap .lab-pw-toggle:hover {
+  color: var(--text);
+  background: rgba(128, 128, 128, .15);
+}
+
+.lab-input-wrap .lab-pw-toggle:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* The generic .lab-input-wrap svg rule parks every icon at left:12px with
+   pointer-events:none; the toggle's icon must stay in the button and clickable. */
+.lab-input-wrap .lab-pw-toggle svg {
+  position: static;
+  left: auto;
+  pointer-events: none;
+}
+
 /* Textarea (no icon) */
 .lab-form-field textarea {
   width: 100%;
@@ -559,6 +599,14 @@ body.dark .lab-input-wrap input::placeholder {
   color: #555;
 }
 
+body.dark .lab-input-wrap .lab-pw-toggle {
+  color: #888;
+}
+
+body.dark .lab-input-wrap .lab-pw-toggle:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, .08);
+}
 body.dark .lab-form-divider {
   background: rgba(255, 255, 255, .08);
 }

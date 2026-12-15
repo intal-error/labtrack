@@ -307,6 +307,51 @@ describe("AdminPage — creation is pinned to a Course Admin account", () => {
   });
 });
 
+describe("AdminPage — the password field can be revealed", () => {
+  it("starts masked and toggles to plain text without losing the typed value", async () => {
+    asSuperAdmin();
+    render(<AdminPage />);
+    const panel = await openCreateForm();
+
+    const pw = field(panel, 3); // firstName, lastName, email, password
+    await userEvent.type(pw, "Passw0rd!");
+    expect(pw).toHaveAttribute("type", "password");
+
+    // The Super Admin checks the password they are about to hand to a new admin.
+    await userEvent.click(within(panel).getByRole("button", { name: "Show password" }));
+
+    expect(pw).toHaveAttribute("type", "text");
+    expect(pw).toHaveValue("Passw0rd!");
+    // POSITIVE CONTROL: the button relabels, so it cannot be a dead affordance
+    // that flipped the type once and left the label stale.
+    expect(within(panel).getByRole("button", { name: "Hide password" })).toBeInTheDocument();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Hide password" }));
+    expect(pw).toHaveAttribute("type", "password");
+    expect(pw).toHaveValue("Passw0rd!");
+  });
+
+  it("reopens masked after the panel is closed", async () => {
+    asSuperAdmin();
+    render(<AdminPage />);
+    const panel = await openCreateForm();
+
+    await userEvent.type(field(panel, 3), "Passw0rd!");
+    await userEvent.click(within(panel).getByRole("button", { name: "Show password" }));
+    expect(field(panel, 3)).toHaveAttribute("type", "text");
+
+    await userEvent.click(within(panel).getByRole("button", { name: /Cancel/i }));
+    // The create card lives on the landing view; Cancel leaves us in the list,
+    // whose header "Add" button opens the same panel.
+    await userEvent.click(screen.getByRole("button", { name: /^Add$/i }));
+    const reopened = screen.getByRole("heading", { name: /Create Account/i }).closest(".lab-slide-panel");
+
+    expect(field(reopened, 3)).toHaveAttribute("type", "password");
+    // POSITIVE CONTROL: the field is still there, just masked and empty.
+    expect(field(reopened, 3)).toHaveValue("");
+  });
+});
+
 describe("AdminPage — status is reported honestly", () => {
   it("shows Inactive, not Active, for a deactivated account", async () => {
     asSuperAdmin();
